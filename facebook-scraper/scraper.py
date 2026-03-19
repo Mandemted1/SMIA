@@ -32,7 +32,8 @@ COMMENT_LIMIT  = 10       # top N comments per post (FB sorts by top by default)
 # Set DATE_FROM / DATE_TO to restrict which posts are kept.
 # Use None to disable the limit on either end.
 _today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-DATE_FROM = _today if os.getenv("CI", "").lower() == "true" else datetime(2026, 1, 1)
+_week_ago = _today - timedelta(days=7)
+DATE_FROM = _today if os.getenv("CI", "").lower() == "true" else _week_ago
 DATE_TO   = None
 
 # Search URLs — all tabs

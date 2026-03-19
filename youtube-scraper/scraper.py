@@ -41,7 +41,8 @@ YT_CONTEXT = {
 # ── Configuration ─────────────────────────────────────────────────────────────
 
 _today_utc = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-DATE_FROM = _today_utc if os.getenv("CI", "").lower() == "true" else datetime(2024, 1, 1, tzinfo=timezone.utc)
+_week_ago_utc = _today_utc - timedelta(days=7)
+DATE_FROM = _today_utc if os.getenv("CI", "").lower() == "true" else _week_ago_utc
 DATE_TO   = datetime.now(timezone.utc)
 
 # Specific video URLs or IDs to scrape
