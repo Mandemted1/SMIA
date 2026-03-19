@@ -7,6 +7,7 @@ Collects all X/Twitter content related to the brand:
   4. Top replies on each tweet
 """
 
+import os
 import asyncio
 import json
 import re

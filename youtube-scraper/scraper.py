@@ -4,6 +4,7 @@ Uses Patchright browser automation + YouTube's internal ytInitialData JSON
 and XHR interception of /youtubei/v1/next for comments.
 """
 
+import os
 import json
 import re
 import asyncio

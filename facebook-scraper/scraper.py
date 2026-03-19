@@ -7,6 +7,7 @@ Collects ALL content related to a subject across Facebook:
   4. Tagged posts / check-ins
 """
 
+import os
 import asyncio
 import json
 import re

@@ -16,6 +16,7 @@ NOTE: Instagram does not expose share/send counts publicly.
       Only the account owner can see those via Instagram Insights.
 """
 
+import os
 import asyncio
 import getpass
 import json

@@ -7,6 +7,7 @@ Collects ALL TikTok content related to the brand:
   4. Top comments on each video
 """
 
+import os
 import asyncio
 import json
 import re
