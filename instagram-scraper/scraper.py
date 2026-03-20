@@ -198,6 +198,7 @@ def parse_post_node(node: dict, source: str = "") -> dict:
         "timestamp":       timestamp,
         "likes":           likes,
         "comments_count":  comments_count,
+        "shares":          0,  # Instagram does not expose share counts publicly
         "views":           views,
         "post_url":        post_url,
         "media_type":      media_type,
@@ -496,7 +497,15 @@ async def do_login(page: Page, context: BrowserContext, username: str, password:
 
 
 def prompt_credentials() -> tuple[str, str]:
-    """Ask for Instagram credentials in the terminal. Call this BEFORE opening a browser."""
+    """Get Instagram credentials — from env vars in CI, from terminal otherwise."""
+    env_user = os.getenv("INSTAGRAM_USERNAME", "")
+    env_pass = os.getenv("INSTAGRAM_PASSWORD", "")
+    if env_user and env_pass:
+        print("[Login] Using credentials from environment variables.")
+        return env_user, env_pass
+    if os.getenv("CI"):
+        print("[Skip] INSTAGRAM_USERNAME / INSTAGRAM_PASSWORD secrets not set — skipping login")
+        return "", ""
     print("\n" + "="*55)
     print("INSTAGRAM LOGIN")
     print("="*55)
@@ -753,10 +762,10 @@ async def run(scrape_comments_flag: bool = True):
     all_posts: dict    = {}   # shortcode → post dict
     all_comments: dict = {}   # shortcode → list of comment dicts
 
-    # Collect credentials BEFORE opening the browser so the user is prompted in
-    # the terminal first (and password is hidden). Skip if session already saved.
+    # Collect credentials BEFORE opening the browser. Uses env vars in CI,
+    # prompts terminal otherwise. Skip if valid session already saved.
     username = password = ""
-    if not COOKIES_FILE.exists():
+    if not COOKIES_FILE.exists() or os.getenv("INSTAGRAM_USERNAME"):
         username, password = prompt_credentials()
 
     async with async_playwright() as p:
@@ -898,9 +907,11 @@ async def run(scrape_comments_flag: bool = True):
         await save_session(context)
 
         # ── SECTION 3: Enrich posts missing stats ─────────────────────────
+        # Run enrichment for ANY post where likes=0 AND caption="" — not just
+        # explicit stubs — so feed-card values that were missed by XHR get fixed.
         needs_enrich = [
             sc for sc, p in all_posts.items()
-            if p.get("likes", 0) + p.get("views", 0) == 0 and p.get("post_url")
+            if p.get("likes", 0) == 0 and not p.get("caption", "") and p.get("post_url")
         ]
         if needs_enrich:
             print("\n" + "="*55)

@@ -109,9 +109,16 @@ def main():
         export_data()
         return
 
-    # Get credentials
-    email    = FB_EMAIL    or input("Facebook email: ").strip()
-    password = FB_PASSWORD or getpass("Facebook password: ")
+    # Get credentials — in CI (GitHub Actions) use env vars only, never prompt
+    if os.getenv("CI"):
+        email    = FB_EMAIL
+        password = FB_PASSWORD
+        if not email or not password:
+            print("[Skip] FB_EMAIL / FB_PASSWORD secrets not set — skipping Facebook scraper")
+            return
+    else:
+        email    = FB_EMAIL    or input("Facebook email: ").strip()
+        password = FB_PASSWORD or getpass("Facebook password: ")
 
     if args.schedule:
         schedule_run(email, password, interval_hours=args.interval)

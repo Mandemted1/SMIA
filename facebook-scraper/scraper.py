@@ -1119,7 +1119,9 @@ async def run(email: str, password: str, scrape_comments_flag: bool = True):
         posts = await scroll_and_collect(page, rounds=5, source="reviews")
         collect_and_save(posts, "reviews")
 
-        # ── 6. Enrich metrics for posts that came back empty ──────────────
+        # ── 6. Enrich metrics for posts with zero likes AND zero comments ────
+        # Run for ANY post where both counts are 0, not just "truly empty" posts.
+        # This ensures a second-pass visit fixes counts that regex missed from the feed.
         zero_engagement = [
             p for p in all_posts
             if p.get("post_url") and p.get("likes", 0) == 0 and p.get("comments_count", 0) == 0

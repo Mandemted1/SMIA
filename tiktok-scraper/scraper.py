@@ -205,11 +205,51 @@ async def save_session(context: BrowserContext):
 
 async def load_session(context: BrowserContext) -> bool:
     if COOKIES_FILE.exists():
-        cookies = json.loads(COOKIES_FILE.read_text())
-        await context.add_cookies(cookies)
-        print("[Session] Loaded saved session.")
-        return True
+        try:
+            text = COOKIES_FILE.read_text().strip()
+            if not text:
+                print("[Session] Session file is empty — skipping (no login)")
+                return False
+            cookies = json.loads(text)
+            await context.add_cookies(cookies)
+            print("[Session] Loaded saved session.")
+            return True
+        except Exception as e:
+            print(f"[Session] Failed to load session: {e} — continuing without login")
+            return False
     return False
+
+
+async def do_login(page: Page, context: BrowserContext, username: str, password: str):
+    """Log in to TikTok using email + password credentials."""
+    if not username or not password:
+        print("[Login] No credentials provided — skipping login")
+        return
+    print("[Login] Logging in to TikTok...")
+    try:
+        await page.goto("https://www.tiktok.com/login/phone-or-email/email",
+                        wait_until="domcontentloaded", timeout=60000)
+        await page.wait_for_timeout(3000)
+        # Enter email
+        email_input = 'input[name="username"], input[type="email"], input[placeholder*="email" i]'
+        await page.wait_for_selector(email_input, timeout=10000)
+        await page.fill(email_input, username)
+        await page.wait_for_timeout(500)
+        # Enter password
+        pwd_input = 'input[type="password"]'
+        await page.wait_for_selector(pwd_input, timeout=10000)
+        await page.fill(pwd_input, password)
+        await page.wait_for_timeout(500)
+        # Submit
+        await page.keyboard.press("Enter")
+        await page.wait_for_timeout(5000)
+        if "tiktok.com" in page.url and "login" not in page.url:
+            print("[Login] Logged in to TikTok successfully.")
+            await save_session(context)
+        else:
+            print(f"[Login] Login may have failed — current URL: {page.url}")
+    except Exception as e:
+        print(f"[Login] Login error: {e}")
 
 
 # ── Page navigation helpers ───────────────────────────────────────────────────
@@ -865,8 +905,12 @@ async def run(scrape_comments_flag: bool = True):
         )
         page = await context.new_page()
 
-        # Load saved session if available
-        await load_session(context)
+        # Load saved session — if none, try logging in with credentials
+        session_loaded = await load_session(context)
+        if not session_loaded:
+            tt_user = os.getenv("TIKTOK_USERNAME", "")
+            tt_pass = os.getenv("TIKTOK_PASSWORD", "")
+            await do_login(page, context, tt_user, tt_pass)
 
         def collect_and_save(videos: list, source: str):
             kept = dropped = out_of_range = 0
@@ -988,9 +1032,15 @@ async def run(scrape_comments_flag: bool = True):
             if scrape_comments_flag:
                 comments, enriched = await scrape_comments(page, video)
             else:
-                await goto(page, video["video_url"], label="video page")
-                await page.wait_for_timeout(2000)
-                enriched = await enrich_metrics_from_page(page, video["video_id"])
+                # Always visit the video page if likes=0 or description is empty,
+                # so we get accurate metrics even in --videos-only mode.
+                needs_enrich = (video.get("likes", 0) == 0 or not video.get("description", ""))
+                if needs_enrich:
+                    await goto(page, video["video_url"], label="video page")
+                    await page.wait_for_timeout(2000)
+                    enriched = await enrich_metrics_from_page(page, video["video_id"])
+                else:
+                    enriched = {}
                 comments = []
 
             # Update the video record with real metrics + real timestamp from the page

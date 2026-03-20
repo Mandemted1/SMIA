@@ -57,8 +57,8 @@ TARGET_CHANNELS: list = [
 
 MAX_COMMENTS_PER_VIDEO = 500    # 0 = unlimited
 INCLUDE_REPLIES        = True
-CHANNEL_SCROLL_ROUNDS  = 15     # how many times to scroll channel page to find videos
-CHANNEL_VIDEO_LIMIT    = 50     # max videos to scrape per channel (0 = all)
+CHANNEL_SCROLL_ROUNDS  = 2      # only need recent videos — stop early
+CHANNEL_VIDEO_LIMIT    = 20     # fetch max 20, break fires when date > 7 days
 COMMENT_SCROLL_ROUNDS  = 30     # how many times to scroll video page to load comments
 HEADLESS               = os.getenv("CI", "").lower() == "true"
 
@@ -592,6 +592,13 @@ async def scrape_video(page: Page, url_or_id: str) -> tuple:
     visitor_data   = details.pop("visitor_data",   "")
     client_version = details.pop("client_version", "")
 
+    # ── Date check — skip comments if video is outside our window ─────────
+    _pub = details.get("published_at", "")
+    if _pub and not in_date_range(_pub):
+        print(f"  [DateFilter] {str(_pub)[:10]} is outside 7-day window — skipping")
+        page.remove_listener("response", handler)
+        return details, []
+
     print(f"  [Token] {'Found ✓' if comment_token else 'Not found — will use XHR scroll'}")
     if innertube_key:
         print(f"  [Key]   Using page key: {innertube_key[:20]}...")
@@ -708,13 +715,13 @@ async def extract_channel_info(page: Page, channel_ref: str) -> dict:
 # ── Channel scraper ───────────────────────────────────────────────────────────
 
 async def scrape_channel_video_urls(page: Page, channel_ref: str) -> list:
-    """Navigate to a channel's videos tab and collect video URLs."""
-    # Normalise URL
+    """Navigate to a channel's videos tab and collect video URLs within DATE_FROM window."""
+    # Normalise URL — supports /videos and /shorts tabs
     if channel_ref.startswith("http"):
-        base = channel_ref.rstrip("/")
-        if not base.endswith("/videos"):
-            base += "/videos"
-        url = base
+        url = channel_ref if channel_ref.endswith(("/videos", "/shorts")) else channel_ref.rstrip("/") + "/videos"
+    elif "/shorts" in channel_ref:
+        handle = channel_ref.replace("/shorts", "")
+        url = f"https://www.youtube.com/{handle}/shorts" if handle.startswith("@") else f"https://www.youtube.com/@{handle}/shorts"
     elif channel_ref.startswith("@"):
         url = f"https://www.youtube.com/{channel_ref}/videos"
     else:
@@ -730,32 +737,48 @@ async def scrape_channel_video_urls(page: Page, channel_ref: str) -> list:
     except Exception:
         channel_name = channel_ref
 
-    # Use dict to preserve insertion order (YouTube shows newest first)
-    video_urls: dict = {}
-    print(f"  Scrolling to collect video links ({CHANNEL_SCROLL_ROUNDS} rounds)...")
+    # Collect video IDs with their relative date text (YouTube shows newest first)
+    video_urls: dict = {}  # video_id -> date_str
+    hit_old = False
+    print(f"  Scrolling to collect video links (stopping when older than 7 days)...")
 
     for i in range(CHANNEL_SCROLL_ROUNDS):
-        # Collect all video links in DOM order (top = newest)
-        links = await page.eval_on_selector_all(
-            'a[href*="/watch?v="]',
-            'els => els.map(e => e.href)'
-        )
-        for link in links:
-            m = re.search(r"v=([A-Za-z0-9_-]{11})", link)
-            if m:
-                vid = m.group(1)
-                if vid not in video_urls:
-                    video_urls[vid] = True  # preserve first-seen order = newest first
+        # Get video links + their date metadata text together
+        items = await page.evaluate("""
+            () => Array.from(document.querySelectorAll('ytd-rich-item-renderer, ytd-grid-video-renderer')).map(el => ({
+                url:  (el.querySelector('a#video-title-link, a#thumbnail') || {}).href || '',
+                date: (el.querySelector('#metadata-line span:last-child, .ytd-video-meta-block span:last-child') || {}).textContent || ''
+            })).filter(x => x.url.includes('/watch?v='))
+        """)
+
+        for item in items:
+            m = re.search(r"v=([A-Za-z0-9_-]{11})", item.get("url", ""))
+            if not m:
+                continue
+            vid = m.group(1)
+            if vid in video_urls:
+                continue
+            date_str = item.get("date", "").strip().lower()
+            # Stop if week/month/year ago, or if days ago > 7
+            if date_str:
+                too_old = False
+                if "week" in date_str or "month" in date_str or "year" in date_str:
+                    too_old = True
+                else:
+                    day_match = re.search(r"(\d+)\s+day", date_str)
+                    if day_match and int(day_match.group(1)) > 7:
+                        too_old = True
+                if too_old:
+                    print(f"  [DateFilter] Found '{date_str}' — stopping, outside 7-day window")
+                    hit_old = True
+                    break
+            video_urls[vid] = date_str
+
+        if hit_old:
+            break
 
         await page.evaluate("window.scrollBy(0, 1500)")
         await page.wait_for_timeout(1200)
-
-        if (i + 1) % 5 == 0:
-            print(f"  scroll {i+1}/{CHANNEL_SCROLL_ROUNDS} — {len(video_urls)} videos found")
-
-    ordered = list(video_urls.keys())  # newest first
-    print(f"  Found {len(ordered)} unique videos on {channel_name} (newest first)")
-    return ordered
 
 
 # ── Main orchestrator ─────────────────────────────────────────────────────────
@@ -802,21 +825,31 @@ async def run(target_videos: list = None, target_channels: list = None,
         # channel_id → {info dict, video_ids list}
         channel_map: dict = {}
 
-        # Collect video IDs from channels
+        # Collect video IDs from channels — both /videos and /shorts tabs
         for ch in channels:
             print(f"\n[Channel] {ch}")
-            ch_vids = await scrape_channel_video_urls(page, ch)
             ch_info = await extract_channel_info(page, ch)
-            ch_info["total_videos_on_channel"] = len(ch_vids)
 
+            # Scrape regular videos tab
+            print(f"  [Videos tab]")
+            ch_vids = await scrape_channel_video_urls(page, ch)
             if CHANNEL_VIDEO_LIMIT:
                 ch_vids = ch_vids[:CHANNEL_VIDEO_LIMIT]
-                print(f"  [Limit] Taking first {CHANNEL_VIDEO_LIMIT} videos for testing")
+
+            # Scrape shorts tab
+            shorts_ref = ch.rstrip("/") + "/shorts" if ch.startswith("http") else ch + "/shorts"
+            print(f"  [Shorts tab]")
+            ch_shorts = await scrape_channel_video_urls(page, shorts_ref)
+            if CHANNEL_VIDEO_LIMIT:
+                ch_shorts = ch_shorts[:CHANNEL_VIDEO_LIMIT]
+
+            all_ch_vids = ch_vids + ch_shorts
+            ch_info["total_videos_on_channel"] = len(all_ch_vids)
 
             ch_id = ch_info.get("channel_id") or ch
             ch_info.setdefault("channel_name", ch)
-            channel_map[ch_id] = {"info": ch_info, "video_ids": ch_vids}
-            video_ids.extend(ch_vids)
+            channel_map[ch_id] = {"info": ch_info, "video_ids": all_ch_vids}
+            video_ids.extend(all_ch_vids)
 
         # Deduplicate
         video_ids = list(dict.fromkeys(
@@ -875,9 +908,8 @@ async def run(target_videos: list = None, target_channels: list = None,
             print(f"  Comments: {details.get('comment_count',0):,}")
 
             if ts and not in_date_range(ts):
-                print(f"  [DateFilter] Skipping — published {ts[:10]}")
-                skipped += 1
-                continue
+                print(f"  [DateFilter] Stopping — {ts[:10]} is older than 7 days. Done.")
+                break
 
             save_video(details)
             saved_videos += 1

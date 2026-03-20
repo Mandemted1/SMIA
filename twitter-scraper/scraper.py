@@ -144,11 +144,48 @@ async def save_session(context: BrowserContext):
 
 async def load_session(context: BrowserContext) -> bool:
     if COOKIES_FILE.exists():
-        cookies = json.loads(COOKIES_FILE.read_text())
-        await context.add_cookies(cookies)
-        print("[Session] Loaded saved session.")
-        return True
+        try:
+            text = COOKIES_FILE.read_text().strip()
+            if not text:
+                print("[Session] Session file is empty — skipping (no login)")
+                return False
+            cookies = json.loads(text)
+            await context.add_cookies(cookies)
+            print("[Session] Loaded saved session.")
+            return True
+        except Exception as e:
+            print(f"[Session] Failed to load session: {e} — continuing without login")
+            return False
     return False
+
+
+async def do_login(page: Page, context: BrowserContext, username: str, password: str):
+    """Log in to X/Twitter using username + password credentials."""
+    if not username or not password:
+        print("[Login] No credentials provided — skipping login")
+        return
+    print("[Login] Logging in to X/Twitter...")
+    await page.goto("https://x.com/i/flow/login", wait_until="domcontentloaded", timeout=60000)
+    await page.wait_for_timeout(3000)
+    try:
+        # Step 1 — enter username/email
+        await page.wait_for_selector('input[autocomplete="username"]', timeout=15000)
+        await page.fill('input[autocomplete="username"]', username)
+        await page.keyboard.press("Enter")
+        await page.wait_for_timeout(2000)
+        # Step 2 — might ask for phone/email verification, skip if password field appears
+        pwd_input = 'input[type="password"]'
+        await page.wait_for_selector(pwd_input, timeout=10000)
+        await page.fill(pwd_input, password)
+        await page.keyboard.press("Enter")
+        await page.wait_for_timeout(4000)
+        if "home" in page.url or "x.com" in page.url and "login" not in page.url:
+            print("[Login] Logged in to X successfully.")
+            await save_session(context)
+        else:
+            print(f"[Login] Login may have failed — current URL: {page.url}")
+    except Exception as e:
+        print(f"[Login] Login error: {e}")
 
 
 # ── Page navigation helpers ───────────────────────────────────────────────────
@@ -287,11 +324,41 @@ async def extract_tweet(item, source: str = "") -> dict | None:
     # ── Tweet text ────────────────────────────────────────────────────────────
     text = ""
     try:
+        # Primary: standard tweet text container
         text_el = await item.query_selector('[data-testid="tweetText"]')
         if text_el:
             text = (await text_el.inner_text()).strip()
     except Exception:
         pass
+
+    # Fallback 1: quoted tweet text (quote tweets often have no primary tweetText)
+    if not text:
+        try:
+            quoted_el = await item.query_selector('[data-testid="tweet"] [data-testid="tweetText"]')
+            if quoted_el:
+                text = (await quoted_el.inner_text()).strip()
+        except Exception:
+            pass
+
+    # Fallback 2: any visible text block in the article longer than 10 chars
+    if not text:
+        try:
+            for sel in ['[lang]', 'div[dir="auto"]']:
+                candidates = await item.query_selector_all(sel)
+                for el in candidates:
+                    t = (await el.inner_text()).strip()
+                    if len(t) > 10:
+                        text = t
+                        break
+                if text:
+                    break
+        except Exception:
+            pass
+
+    # If text is still empty but we have a URL, mark as retweet/quote so the
+    # record is never silently empty.
+    if not text and tweet_url:
+        text = "[Retweet]"
 
     # Debug print first card
     if not _debug_printed and source and text:
@@ -533,7 +600,11 @@ async def run(scrape_replies_flag: bool = True):
         )
         page = await context.new_page()
 
-        await load_session(context)
+        session_loaded = await load_session(context)
+        if not session_loaded:
+            x_user = os.getenv("X_USERNAME", "")
+            x_pass = os.getenv("X_PASSWORD", "")
+            await do_login(page, context, x_user, x_pass)
 
         def collect_and_save(tweets: list, source: str):
             kept = dropped = out_of_range = 0

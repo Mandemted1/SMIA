@@ -11,9 +11,17 @@ jobs:
     timeout-minutes: 120
 
     env:
-      SUPABASE_URL:      ${{ secrets.SUPABASE_URL }}
-      SUPABASE_KEY:      ${{ secrets.SUPABASE_KEY }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      SUPABASE_URL:         ${{ secrets.SUPABASE_URL }}
+      SUPABASE_KEY:         ${{ secrets.SUPABASE_KEY }}
+      ANTHROPIC_API_KEY:    ${{ secrets.ANTHROPIC_API_KEY }}
+      FB_EMAIL:             ${{ secrets.FB_EMAIL }}
+      FB_PASSWORD:          ${{ secrets.FB_PASSWORD }}
+      INSTAGRAM_USERNAME:   ${{ secrets.INSTAGRAM_USERNAME }}
+      INSTAGRAM_PASSWORD:   ${{ secrets.INSTAGRAM_PASSWORD }}
+      X_USERNAME:           ${{ secrets.X_USERNAME }}
+      X_PASSWORD:           ${{ secrets.X_PASSWORD }}
+      TIKTOK_USERNAME:      ${{ secrets.TIKTOK_USERNAME }}
+      TIKTOK_PASSWORD:      ${{ secrets.TIKTOK_PASSWORD }}
       CI: "true"           # triggers today-only date filter + headless mode
 
     steps:
